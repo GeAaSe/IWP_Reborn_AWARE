@@ -1,26 +1,3 @@
-"""
-This project aims to parse the IMPACT World+ files from the original Microsoft access database to the different
-implementation in the available LCA software (SimaPro, openLCA & brightway2). A developer version of IW+ is also parsed
-and is made available in an Excel format. This version is aimed for entities wishing to integrated IW+ in their
-tools/databases on their own.
-
-In the end, IMPACT World+ will span over 6 different files, in different formats:
-- the core SQL database (referred to as the source version)
-- the Excel version of IW+ regrouping characterization factors from the source version as well as additional
-extrapolated CFs (referred to as the dev version)
-- the IW+ version directly implementable in the SimaPro LCA software, in a .csv format (referred to as the SimaPro version)
-- the IW+ version directly implementable in the openLCA LCA software, in a .zip format (referred to as the openLCA version)
-- the IW+ version directly implementable in the brightway2 LCA software, in a .bw2package format (referred to as the
-brightway2 version)
-- the IW+ version directly usable with the EXIOBASE MRIO database, in a .xlsx format (referred to as the exiobase version)
-
-file name: parse_iw.py
-author: Maxime Agez
-e-mail: maxime.agez@polymtl.ca
-date created: 02-04-22
-python version= 3.9
-"""
-
 import pandas as pd
 import numpy as np
 import os
@@ -45,7 +22,7 @@ from tqdm import tqdm
 
 
 class Parse:
-    def __init__(self, path_access_db, version, bw2_projects, bw_version):
+    def __init__(self, path_access_db, version, bw2_projects, bw_version, *, AWARE_only = False):
         """
         :param path_access_db: path to the Microsoft access database (source version)
         :param version: the version of IW+ to parse
@@ -149,6 +126,12 @@ class Parse:
         self.version = str(version)
         self.bw2_projects = bw2_projects
         self.bw_version = bw_version
+        self.AWARE_only = AWARE_only
+        if not self.AWARE_only:
+            self.filename_main = "impact_world_plus_"
+        else:
+            self.filename_main = "AWARE_"
+            self.AWARE_name_SP = "Water footprint - Scarcity"
 
         # OUTPUTs
         self.master_db = pd.DataFrame()
@@ -174,7 +157,11 @@ class Parse:
         self.exio_iw_38 = pd.DataFrame()
         self.exio_iw_39 = pd.DataFrame()
 
-        self.conn = sqlite3.connect(self.path_access_db)
+        if os.path.isfile(self.path_access_db):
+            self.conn = sqlite3.connect(self.path_access_db)
+        else:
+            raise FileExistsError("filepath to database seems to be wrong")
+        
 
         # Open openLCA. Open a database. Go to Tools/Dev tools/IPC server. Create a server with the local port 8080
         # (comes by default). Activate the port (the green olay arrow)
@@ -715,23 +702,32 @@ class Parse:
                                                     ['', '', '', '', '', ''],
                                                     ['Use Addition', '', '', '', '', ''], ['Yes', '', '', '', '', '']]
         # metadata on the simplified method
+        separator = chr(int("007F", 16))
+        footprint_comment = separator.join([
+            f"IMPACT World+ Footprint {self.version}",
+            f"Updated categories:",
+            f"- Carbon footprint",
+            f"- Human health (residual)",
+            f"- Ecosystem quality (residual)",
+            "For details on what the footprint version of IW+ entails, please consult this page: "
+            "https://www.impactworldplus.org/version-2-0-1/",
+            "For more information on IMPACT World+ and its methodology: https://www.impactworldplus.org.",
+            "Full list of changes available here: https://github.com/CIRAIG/IWP_Reborn/tree/master/Report_changes",
+        ])
+        if self.AWARE_only:
+            footprint_comment = separator.join([
+            "AWARE2.0",
+            "This implementation of AWARE2.0 for SimaPro is based on the flow mapping and code used to generate IMPACT World+ version 2.2.1: "
+            "https://www.impactworldplus.org/version-2-2-1/",
+        ])
+
         simplified_method_metadata = [['Method', '', '', '', '', ''], ['', '', '', '', '', ''],
                                       ['Name', '', '', '', '', ''],
-                                      ['IMPACT World+ Footprint ' + self.version, '', '', '', '', ''],
+                                      ["AWARE2.0 " if self.AWARE_only else 'IMPACT World+ Footprint ', '', '', '', '', ''],
                                       ['', '', '', '', '', ''], ['Version', '', '', '', '', ''],
-                                      ['2', '2', '1', '', '', ''],
+                                      ['2' if self.AWARE_only else '2', '0' if self.AWARE_only else '2', '' if self.AWARE_only else '1', '', '', ''],
                                       ['', '', '', '', '', ''], ['Comment', '', '', '', '', ''],
-                                      ['IMPACT World+ Footprint ' + self.version + chr(int("007F", 16)) +
-                                       'Updated categories:' + chr(int("007F", 16)) +
-                                       '- Carbon footprint' + chr(int("007F", 16)) +
-                                       '- Human health (residual)' + chr(int("007F", 16)) +
-                                       '- Ecosystem quality (residual)' + chr(int("007F", 16)) +
-                                       'For details on what the footprint version of IW+ entails, please consult this page: '
-                                       'https://www.impactworldplus.org/version-2-0-1/' + chr(int("007F", 16)) +
-                                       'For more information on IMPACT World+ and its methodology: https://www.impactworldplus.org.' + chr(
-                                          int("007F", 16)) +
-                                       'Full list of changes available here: https://github.com/CIRAIG/IWP_Reborn/tree/master/Report_changes',
-                                       '', '', '', '', ''], ['', '', '', '', '', ''],
+                                      [footprint_comment, '', '', '', '', ''], ['', '', '', '', '', ''],
                                       ['Category', '', '', '', '', ''], ['Others', '', '', '', '', ''],
                                       ['', '', '', '', '', ''],
                                       ['Use Damage Assessment', '', '', '', '', ''], ['No', '', '', '', '', ''],
@@ -978,6 +974,8 @@ class Parse:
 
         # extracting simplified values
         ic_unit = self.simplified_version_sp.loc[:, ['Impact category', 'CF unit']].drop_duplicates()
+        if self.AWARE_only:
+            ic_unit = ic_unit.loc[ic_unit['Impact category'] == self.AWARE_name_SP]
         simplified_values = []
         for j in ic_unit.index:
             simplified_values.append(['', '', '', '', '', ''])
@@ -1027,6 +1025,9 @@ class Parse:
 
         def write_to_olca(olca_db, new_impact_method):
             for impact_category in tqdm(set(olca_db.loc[:, 'Impact category'])):
+                if self.AWARE_only:
+                    if impact_category != self.AWARE_name_SP:
+                        continue
                 # select impact category in IW+
                 dff = olca_db.loc[olca_db.loc[:, 'Impact category'] == impact_category].copy()
                 # create the impact category in oLCA
@@ -1061,69 +1062,83 @@ class Parse:
 
             self.olca_client.put(new_impact_method)
 
-        df = self.olca_iw_carbon_neutrality.copy()
-        same_names = ['Freshwater acidification', 'Freshwater eutrophication', 'Land occupation, biodiversity',
-                      'Land transformation, biodiversity', 'Marine eutrophication', 'Ozone layer depletion',
-                      'Particulate matter formation', 'Terrestrial acidification',
-                      'Physical effects on biota']
-        df.loc[(df.loc[:, 'Impact category'].isin(same_names) & (
-                    df.loc[:, 'MP or Damage'] == 'Midpoint')), 'Impact category'] += ' (midpoint)'
-        df.loc[(df.loc[:, 'Impact category'].isin(same_names) & (
-                    df.loc[:, 'MP or Damage'] == 'Damage')), 'Impact category'] += ' (damage)'
-        new_method = schema.ImpactMethod()
-        new_method.category = 'IMPACT World+ LCIA Methods'
-        new_method.version = self.version
-        new_method.name = 'IMPACT World+ v'+self.version
-        new_method.description = 'For more information on IMPACT World+, check our website: https://www.impactworldplus.org/'
-        new_method.impact_categories = []
-        write_to_olca(df, new_method)
+        if not self.AWARE_only:
+            df = self.olca_iw_carbon_neutrality.copy()
+            same_names = ['Freshwater acidification', 'Freshwater eutrophication', 'Land occupation, biodiversity',
+                        'Land transformation, biodiversity', 'Marine eutrophication', 'Ozone layer depletion',
+                        'Particulate matter formation', 'Terrestrial acidification',
+                        'Physical effects on biota']
+            df.loc[(df.loc[:, 'Impact category'].isin(same_names) & (
+                        df.loc[:, 'MP or Damage'] == 'Midpoint')), 'Impact category'] += ' (midpoint)'
+            df.loc[(df.loc[:, 'Impact category'].isin(same_names) & (
+                        df.loc[:, 'MP or Damage'] == 'Damage')), 'Impact category'] += ' (damage)'
+            new_method = schema.ImpactMethod()
+            new_method.category = 'IMPACT World+ LCIA Methods'
+            new_method.version = self.version
+            new_method.name = 'IMPACT World+ v'+self.version
+            new_method.description = 'For more information on IMPACT World+, check our website: https://www.impactworldplus.org/'
+            new_method.impact_categories = []
+            write_to_olca(df, new_method)
 
-        df = self.olca_iw.loc[self.olca_iw.loc[:, 'MP or Damage'] == 'Damage'].copy()
-        new_method = schema.ImpactMethod()
-        new_method.category = 'IMPACT World+ LCIA Methods'
-        new_method.version = self.version
-        new_method.name = 'IMPACT World+ v'+self.version+' - Expert - incl. CO2 uptake'
-        new_method.description = 'For more information on IMPACT World+, check our website: https://www.impactworldplus.org/'
-        new_method.impact_categories = []
-        write_to_olca(df, new_method)
+            df = self.olca_iw.loc[self.olca_iw.loc[:, 'MP or Damage'] == 'Damage'].copy()
+            new_method = schema.ImpactMethod()
+            new_method.category = 'IMPACT World+ LCIA Methods'
+            new_method.version = self.version
+            new_method.name = 'IMPACT World+ v'+self.version+' - Expert - incl. CO2 uptake'
+            new_method.description = 'For more information on IMPACT World+, check our website: https://www.impactworldplus.org/'
+            new_method.impact_categories = []
+            write_to_olca(df, new_method)
 
-        df = self.olca_iw.loc[self.olca_iw.loc[:, 'MP or Damage'] == 'Midpoint'].copy()
-        new_method = schema.ImpactMethod()
-        new_method.category = 'IMPACT World+ LCIA Methods'
-        new_method.version = self.version
-        new_method.name = 'IMPACT World+ v'+self.version+' - Midpoint - incl. CO2 uptake'
-        new_method.description = 'For more information on IMPACT World+, check our website: https://www.impactworldplus.org/'
-        new_method.impact_categories = []
-        write_to_olca(df, new_method)
+            df = self.olca_iw.loc[self.olca_iw.loc[:, 'MP or Damage'] == 'Midpoint'].copy()
+            new_method = schema.ImpactMethod()
+            new_method.category = 'IMPACT World+ LCIA Methods'
+            new_method.version = self.version
+            new_method.name = 'IMPACT World+ v'+self.version+' - Midpoint - incl. CO2 uptake'
+            new_method.description = 'For more information on IMPACT World+, check our website: https://www.impactworldplus.org/'
+            new_method.impact_categories = []
+            write_to_olca(df, new_method)
 
-        df = self.olca_iw_carbon_neutrality.loc[
-            self.olca_iw_carbon_neutrality.loc[:, 'MP or Damage'] == 'Damage'].copy()
-        new_method = schema.ImpactMethod()
-        new_method.category = 'IMPACT World+ LCIA Methods'
-        new_method.version = self.version
-        new_method.name = 'IMPACT World+ v'+self.version+' - Expert'
-        new_method.description = 'For more information on IMPACT World+, check our website: https://www.impactworldplus.org/'
-        new_method.impact_categories = []
-        write_to_olca(df, new_method)
+            df = self.olca_iw_carbon_neutrality.loc[
+                self.olca_iw_carbon_neutrality.loc[:, 'MP or Damage'] == 'Damage'].copy()
+            new_method = schema.ImpactMethod()
+            new_method.category = 'IMPACT World+ LCIA Methods'
+            new_method.version = self.version
+            new_method.name = 'IMPACT World+ v'+self.version+' - Expert'
+            new_method.description = 'For more information on IMPACT World+, check our website: https://www.impactworldplus.org/'
+            new_method.impact_categories = []
+            write_to_olca(df, new_method)
 
-        df = self.olca_iw_carbon_neutrality.loc[
-            self.olca_iw_carbon_neutrality.loc[:, 'MP or Damage'] == 'Midpoint'].copy()
-        new_method = schema.ImpactMethod()
-        new_method.category = 'IMPACT World+ LCIA Methods'
-        new_method.version = self.version
-        new_method.name = 'IMPACT World+ v'+self.version+' - Midpoint'
-        new_method.description = 'For more information on IMPACT World+, check our website: https://www.impactworldplus.org/'
-        new_method.impact_categories = []
-        write_to_olca(df, new_method)
-
+            df = self.olca_iw_carbon_neutrality.loc[
+                self.olca_iw_carbon_neutrality.loc[:, 'MP or Damage'] == 'Midpoint'].copy()
+            new_method = schema.ImpactMethod()
+            new_method.category = 'IMPACT World+ LCIA Methods'
+            new_method.version = self.version
+            new_method.name = 'IMPACT World+ v'+self.version+' - Midpoint'
+            new_method.description = 'For more information on IMPACT World+, check our website: https://www.impactworldplus.org/'
+            new_method.impact_categories = []
+            write_to_olca(df, new_method)
+        print("A")
         df = self.simplified_version_olca.copy()
         new_method = schema.ImpactMethod()
-        new_method.category = 'IMPACT World+ LCIA Methods'
-        new_method.version = self.version
-        new_method.name = 'IMPACT World+ v'+self.version+' - Footprint'
-        new_method.description = 'For more information on IMPACT World+, check our website: https://www.impactworldplus.org/'
+        new_method.category = 'Water consumption with AWARE' if self.AWARE_only else 'IMPACT World+ LCIA Methods'
+        new_method.version = '00.00.000' if self.AWARE_only else self.version
+        new_method.name = 'AWARE2.0' if self.AWARE_only else 'IMPACT World+ v'+self.version+' - Footprint'
+        new_method.description = 'For more information on AWARE2.0, please see https://wulca-waterlca.org/what-is-aware/official-versions/' if self.AWARE_only else 'For more information on IMPACT World+, check our website: https://www.impactworldplus.org/'
         new_method.impact_categories = []
         write_to_olca(df, new_method)
+
+    def _build_output_name(self, suffix: str = "", *, include_co2_uptake: bool = False, extension: str = "") -> str:
+        """Build a consistently formatted output name for exported files."""
+        name = f"{self.filename_main}{self.version}"
+        if include_co2_uptake:
+            name += " (incl. CO2 uptake)"
+        if suffix:
+            name += suffix
+        if extension:
+            name += extension
+        if self.AWARE_only:
+            name = name.replace("footprint_version","generic").replace("expert_version","generic").replace(self.version,"2.0")
+        return name
 
     def produce_files(self, bw_only:bool=False):
         """
@@ -1146,142 +1161,168 @@ class Parse:
             self.logger.info("Creating brightway files")
 
         path = pkg_resources.resource_filename(__name__, '/Databases/Impact_world_' + self.version)
+        bw_folder = path + '/bw' + self.bw_version.replace('.', '')
+        dev_folder = path + '/Dev/'
+        ecoinvent_folder = path + '/ecoinvent/'
+        exiobase_folder = path + '/exiobase/'
+        simapro_folder = path + '/SimaPro/'
+        openlca_folder = path + '/openLCA/'
 
         # if the folders are not there yet, create them
-        if not os.path.exists(path + '/bw' + self.bw_version.replace('.', '')):
-            os.makedirs(path + '/bw' + self.bw_version.replace('.', ''))
+        if not os.path.exists(bw_folder):
+            os.makedirs(bw_folder)
         if not bw_only:
-            if not os.path.exists(path + '/Dev/'):
-                os.makedirs(path + '/Dev/')
-            if not os.path.exists(path + '/ecoinvent/'):
-                os.makedirs(path + '/ecoinvent/')
-            if not os.path.exists(path + '/exiobase/'):
-                os.makedirs(path + '/exiobase/')
-            if not os.path.exists(path + '/SimaPro/'):
-                os.makedirs(path + '/SimaPro/')
-            if not os.path.exists(path + '/openLCA/'):
-                os.makedirs(path + '/openLCA/')
+            if not os.path.exists(dev_folder):
+                os.makedirs(dev_folder)
+            if not os.path.exists(ecoinvent_folder):
+                os.makedirs(ecoinvent_folder)
+            if not os.path.exists(exiobase_folder):
+                os.makedirs(exiobase_folder)
+            if not os.path.exists(simapro_folder):
+                os.makedirs(simapro_folder)
+            if not os.path.exists(openlca_folder):
+                os.makedirs(openlca_folder)
 
         # brightway2 versions in bw2package format
-        for project in self.bw2_projects:
-            bd.projects.set_current(project)
-            for ei_version in ['3.10', '3.11', '3.12']:
-                if ei_version in project:
-                    IW_ic = [bd.Method(ic) for ic in list(bd.methods) if
-                         ('IMPACT World+' in ic[0] and 'Footprint' not in ic[0] and
-                          self.version in ic[0] and "for ecoinvent" in ic[0] and
-                          ' (incl. CO2 uptake)' in ic[0] and 'regionalized' not in ic[0])]
-                    bi.package.BW2Package.export_objs(IW_ic, filename='impact_world_plus_' + self.version +
-                                                                    ' (incl. CO2 uptake)_brightway' + self.bw_version +
-                                                                    f"_expert_version_ei{ei_version.replace('.','')}",
-                                                    folder=path + '/bw' + self.bw_version.replace('.', '') + '/')
-                    IW_ic = [bd.Method(ic) for ic in list(bd.methods) if
+        if not self.AWARE_only:
+            # // no point in exporting ecoinvent version specifically for AWARE since the output is not regionalized //
+            for project in self.bw2_projects:
+                bd.projects.set_current(project)
+                for ei_version in ['3.10', '3.11', '3.12']:
+
+                    if ei_version in project:
+                        IW_ic = [bd.Method(ic) for ic in list(bd.methods) if
                             ('IMPACT World+' in ic[0] and 'Footprint' not in ic[0] and
                             self.version in ic[0] and "for ecoinvent" in ic[0] and
-                            ' (incl. CO2 uptake)' not in ic[0] and 'regionalized' not in ic[0])]
-                    bi.package.BW2Package.export_objs(IW_ic, filename='impact_world_plus_' + self.version +
-                                                                    '_brightway' + self.bw_version +
-                                                                    f"_expert_version_ei{ei_version.replace('.','')}",
-                                                    folder=path + '/bw' + self.bw_version.replace('.', '') + '/')
-                    IW_ic = [bd.Method(ic) for ic in list(bd.methods) if
-                            ('IMPACT World+' in ic[0] and 'Footprint' in ic[0] and
-                            self.version in ic[0] and "for ecoinvent" in ic[0] and 'regionalized' not in ic[0])]
-                    bi.package.BW2Package.export_objs(IW_ic, filename='impact_world_plus_' + self.version +
-                                                                    '_brightway' + self.bw_version +
-                                                                    f"_footprint_version_ei{ei_version.replace('.','')}",
-                                                    folder=path + '/bw' + self.bw_version.replace('.', '') + '/')
+                            ' (incl. CO2 uptake)' in ic[0] and 'regionalized' not in ic[0])]
+                        bi.package.BW2Package.export_objs(
+                            IW_ic,
+                            filename=self._build_output_name(
+                                f"_brightway{self.bw_version}_expert_version_ei{ei_version.replace('.', '')}",
+                                include_co2_uptake=True,
+                            ),
+                            folder=bw_folder + '/',
+                        )
+                        IW_ic = [bd.Method(ic) for ic in list(bd.methods) if
+                                ('IMPACT World+' in ic[0] and 'Footprint' not in ic[0] and
+                                self.version in ic[0] and "for ecoinvent" in ic[0] and
+                                ' (incl. CO2 uptake)' not in ic[0] and 'regionalized' not in ic[0])]
+                        bi.package.BW2Package.export_objs(
+                            IW_ic,
+                            filename=self._build_output_name(
+                                f"_brightway{self.bw_version}_expert_version_ei{ei_version.replace('.', '')}"
+                            ),
+                            folder=bw_folder + '/',
+                        )
+
+                        IW_ic = [bd.Method(ic) for ic in list(bd.methods) if
+                                ('IMPACT World+' in ic[0] and 'Footprint' in ic[0] and
+                                self.version in ic[0] and "for ecoinvent" in ic[0] and 'regionalized' not in ic[0])]
+                        bi.package.BW2Package.export_objs(
+                            IW_ic,
+                            filename=self._build_output_name(
+                                f"_brightway{self.bw_version}_footprint_version_ei{ei_version.replace('.', '')}"
+                            ),
+                            folder=bw_folder + '/',
+                        )
         if not bw_only:
             # Dev version
-            self.master_db.to_excel(path + '/Dev/impact_world_plus_' + self.version + ' (incl. CO2 uptake)_dev.xlsx')
-            self.master_db_carbon_neutrality.to_excel(path + '/Dev/impact_world_plus_' + self.version + '_dev.xlsx')
+            self.master_db.to_excel(dev_folder + self._build_output_name("_dev", include_co2_uptake=True, extension=".xlsx"))
+            if not self.AWARE_only:
+                self.master_db_carbon_neutrality.to_excel(path + f'/Dev/{self._build_output_name("_dev", extension=".xlsx")}')
 
             # ecoinvent versions in Excel format
-            self.ei310_iw.to_excel(
-                path + '/ecoinvent/impact_world_plus_' + self.version + ' (incl. CO2 uptake)_expert_version_ecoinvent_v310.xlsx')
-            self.ei311_iw.to_excel(
-                path + '/ecoinvent/impact_world_plus_' + self.version + ' (incl. CO2 uptake)_expert_version_ecoinvent_v311.xlsx')
-            self.ei312_iw.to_excel(
-                path + '/ecoinvent/impact_world_plus_' + self.version + ' (incl. CO2 uptake)_expert_version_ecoinvent_v312.xlsx')
-            self.ei310_iw_carbon_neutrality.to_excel(
-                path + '/ecoinvent/impact_world_plus_' + self.version + '_expert_version_ecoinvent_v310.xlsx')
-            self.ei311_iw_carbon_neutrality.to_excel(
-                path + '/ecoinvent/impact_world_plus_' + self.version + '_expert_version_ecoinvent_v311.xlsx')
-            self.ei312_iw_carbon_neutrality.to_excel(
-                path + '/ecoinvent/impact_world_plus_' + self.version + '_expert_version_ecoinvent_v312.xlsx')
+            if not self.AWARE_only:
+                # // no point in exporting ecoinvent version specifically for AWARE since the output is not regionalized //
+                self.ei310_iw.to_excel(
+                    ecoinvent_folder + self._build_output_name("_expert_version_ecoinvent_v310", include_co2_uptake=True, extension=".xlsx"))
+                self.ei311_iw.to_excel(
+                    ecoinvent_folder + self._build_output_name("_expert_version_ecoinvent_v311", include_co2_uptake=True, extension=".xlsx"))
+                self.ei312_iw.to_excel(
+                    ecoinvent_folder + self._build_output_name("_expert_version_ecoinvent_v312", include_co2_uptake=True, extension=".xlsx"))
+                self.ei310_iw_carbon_neutrality.to_excel(
+                    ecoinvent_folder + self._build_output_name("_expert_version_ecoinvent_v310", extension=".xlsx"))
+                self.ei311_iw_carbon_neutrality.to_excel(
+                    ecoinvent_folder + self._build_output_name("_expert_version_ecoinvent_v311", extension=".xlsx"))
+                self.ei312_iw_carbon_neutrality.to_excel(
+                    ecoinvent_folder + self._build_output_name("_expert_version_ecoinvent_v312", extension=".xlsx"))
 
-            # ecoinvent version in DataFrame format
-            self.simplified_version_ei310.to_excel(
-                path + '/ecoinvent/impact_world_plus_' + self.version + '_footprint_version_ecoinvent_v310.xlsx')
-            self.simplified_version_ei311.to_excel(
-                path + '/ecoinvent/impact_world_plus_' + self.version + '_footprint_version_ecoinvent_v311.xlsx')
-            self.simplified_version_ei312.to_excel(
-                path + '/ecoinvent/impact_world_plus_' + self.version + '_footprint_version_ecoinvent_v312.xlsx')
+                # ecoinvent version in DataFrame format
+                self.simplified_version_ei310.to_excel(
+                    ecoinvent_folder + self._build_output_name("_footprint_version_ecoinvent_v310", extension=".xlsx"))
+                self.simplified_version_ei311.to_excel(
+                    ecoinvent_folder + self._build_output_name("_footprint_version_ecoinvent_v311", extension=".xlsx"))
+                self.simplified_version_ei312.to_excel(
+                    ecoinvent_folder + self._build_output_name("_footprint_version_ecoinvent_v312", extension=".xlsx"))
 
-            # exiobase version in DataFrame format
-            self.exio_iw_38.to_excel(path + '/exiobase/impact_world_plus_' + self.version +
-                                    '_expert_version_exiobase_3.8.2_and_before.xlsx')
-            self.exio_iw_39.to_excel(path + '/exiobase/impact_world_plus_' + self.version +
-                                    '_expert_version_exiobase_3.9_and_after.xlsx')
+                # // no point in exporting exiobase version specifically for AWARE since the output is not regionalized //
+                # exiobase version in DataFrame format
+                self.exio_iw_38.to_excel(exiobase_folder + self._build_output_name("_expert_version_exiobase_3.8.2_and_before", extension=".xlsx"))
+                self.exio_iw_39.to_excel(exiobase_folder + self._build_output_name("_expert_version_exiobase_3.9_and_after", extension=".xlsx"))
 
             # SimaPro version in csv format
-            with open(
-                    path + '/SimaPro/impact_world_plus_' + self.version + ' (incl. CO2 uptake)_midpoint_version_simapro.csv',
-                    'w', newline='', encoding='utf-8') as f:
-                writer = csv.writer(f, delimiter=";")
-                writer.writerows(
-                    self.sp_data['metadata'] + [['', '', '', '', '', '']] + self.sp_data['midpoint_method_metadata'] +
-                    self.sp_data['midpoint_values'] + [['', '', '', '', '', '']])
-                writer.writerows([['End', '', '', '', '', '']])
-            with open(
-                    path + '/SimaPro/impact_world_plus_' + self.version + ' (incl. CO2 uptake)_expert_version_simapro.csv',
-                    'w', newline='', encoding='utf-8') as f:
-                writer = csv.writer(f, delimiter=";")
-                writer.writerows(
-                    self.sp_data['metadata'] + [['', '', '', '', '', '']] + self.sp_data['damage_method_metadata'] +
-                    self.sp_data['damage_values'] + [['', '', '', '', '', '']])
-                writer.writerows(self.sp_data['weighting_info_damage'] + [['', '', '', '', '', '']])
-                writer.writerows([['End', '', '', '', '', '']])
-            with open(path + '/SimaPro/impact_world_plus_' + self.version + ' (incl. CO2 uptake)_simapro.csv', 'w',
-                    newline='', encoding='utf-8') as f:
-                writer = csv.writer(f, delimiter=";")
-                writer.writerows(
-                    self.sp_data['metadata'] + [['', '', '', '', '', '']] + self.sp_data['combined_method_metadata'] +
-                    self.sp_data['combined_values'] + [['', '', '', '', '', '']])
-                writer.writerows(self.sp_data['weighting_info_combined'] + [['', '', '', '', '', '']])
-                writer.writerows([['End', '', '', '', '', '']])
-            with open(path + '/SimaPro/impact_world_plus_' + self.version + '_footprint_version_simapro.csv', 'w',
+            if not self.AWARE_only:
+                with open(
+                        simapro_folder + self._build_output_name(" (incl. CO2 uptake)_midpoint_version_simapro", extension=".csv"),
+                        'w', newline='', encoding='utf-8') as f:
+                    writer = csv.writer(f, delimiter=";")
+                    writer.writerows(
+                        self.sp_data['metadata'] + [['', '', '', '', '', '']] + self.sp_data['midpoint_method_metadata'] +
+                        self.sp_data['midpoint_values'] + [['', '', '', '', '', '']])
+                    writer.writerows([['End', '', '', '', '', '']])
+                with open(
+                        simapro_folder + self._build_output_name(" (incl. CO2 uptake)_expert_version_simapro", extension=".csv"),
+                        'w', newline='', encoding='utf-8') as f:
+                    writer = csv.writer(f, delimiter=";")
+                    writer.writerows(
+                        self.sp_data['metadata'] + [['', '', '', '', '', '']] + self.sp_data['damage_method_metadata'] +
+                        self.sp_data['damage_values'] + [['', '', '', '', '', '']])
+                    writer.writerows(self.sp_data['weighting_info_damage'] + [['', '', '', '', '', '']])
+                    writer.writerows([['End', '', '', '', '', '']])
+                with open(simapro_folder + self._build_output_name(" (incl. CO2 uptake)_simapro", extension=".csv"), 'w',
+                        newline='', encoding='utf-8') as f:
+                    writer = csv.writer(f, delimiter=";")
+                    writer.writerows(
+                        self.sp_data['metadata'] + [['', '', '', '', '', '']] + self.sp_data['combined_method_metadata'] +
+                        self.sp_data['combined_values'] + [['', '', '', '', '', '']])
+                    writer.writerows(self.sp_data['weighting_info_combined'] + [['', '', '', '', '', '']])
+                    writer.writerows([['End', '', '', '', '', '']])
+
+            with open(simapro_folder + self._build_output_name("_footprint_version_simapro", extension=".csv"), 'w',
                     newline='', encoding='utf-8') as f:
                 writer = csv.writer(f, delimiter=";")
                 writer.writerows(
                     self.sp_data['metadata'] + [['', '', '', '', '', '']] + self.sp_data['simplified_method_metadata'] +
                     self.sp_data['simplified_values'] + [['', '', '', '', '', '']])
                 writer.writerows([['End', '', '', '', '', '']])
-            with open(path + '/SimaPro/impact_world_plus_' + self.version + '_midpoint_version_simapro.csv', 'w',
-                    newline='', encoding='utf-8') as f:
-                writer = csv.writer(f, delimiter=";")
-                writer.writerows(
-                    self.sp_data['metadata'] + [['', '', '', '', '', '']] + self.sp_data[
-                        'midpoint_method_metadata_carboneutrality'] +
-                    self.sp_data['midpoint_values_carboneutrality'] + [['', '', '', '', '', '']])
-                writer.writerows([['End', '', '', '', '', '']])
-            with open(path + '/SimaPro/impact_world_plus_' + self.version + '_expert_version_simapro.csv', 'w',
-                    newline='', encoding='utf-8') as f:
-                writer = csv.writer(f, delimiter=";")
-                writer.writerows(
-                    self.sp_data['metadata'] + [['', '', '', '', '', '']] + self.sp_data[
-                        'damage_method_metadata_carboneutrality'] +
-                    self.sp_data['damage_values_carboneutrality'] + [['', '', '', '', '', '']])
-                writer.writerows(self.sp_data['weighting_info_damage_carboneutrality'] + [['', '', '', '', '', '']])
-                writer.writerows([['End', '', '', '', '', '']])
-            with open(path + '/SimaPro/impact_world_plus_' + self.version + '_simapro.csv', 'w',
-                    newline='', encoding='utf-8') as f:
-                writer = csv.writer(f, delimiter=";")
-                writer.writerows(
-                    self.sp_data['metadata'] + [['', '', '', '', '', '']] + self.sp_data[
-                        'combined_method_metadata_carboneutrality'] +
-                    self.sp_data['combined_values_carboneutrality'] + [['', '', '', '', '', '']])
-                writer.writerows(self.sp_data['weighting_info_combined_carboneutrality'] + [['', '', '', '', '', '']])
-                writer.writerows([['End', '', '', '', '', '']])
+
+            if not self.AWARE_only:
+                with open(simapro_folder + self._build_output_name("_midpoint_version_simapro", extension=".csv"), 'w',
+                        newline='', encoding='utf-8') as f:
+                    writer = csv.writer(f, delimiter=";")
+                    writer.writerows(
+                        self.sp_data['metadata'] + [['', '', '', '', '', '']] + self.sp_data[
+                            'midpoint_method_metadata_carboneutrality'] +
+                        self.sp_data['midpoint_values_carboneutrality'] + [['', '', '', '', '', '']])
+                    writer.writerows([['End', '', '', '', '', '']])
+                with open(simapro_folder + self._build_output_name("_expert_version_simapro", extension=".csv"), 'w',
+                        newline='', encoding='utf-8') as f:
+                    writer = csv.writer(f, delimiter=";")
+                    writer.writerows(
+                        self.sp_data['metadata'] + [['', '', '', '', '', '']] + self.sp_data[
+                            'damage_method_metadata_carboneutrality'] +
+                        self.sp_data['damage_values_carboneutrality'] + [['', '', '', '', '', '']])
+                    writer.writerows(self.sp_data['weighting_info_damage_carboneutrality'] + [['', '', '', '', '', '']])
+                    writer.writerows([['End', '', '', '', '', '']])
+                with open(simapro_folder + self._build_output_name("_simapro", extension=".csv"), 'w',
+                        newline='', encoding='utf-8') as f:
+                    writer = csv.writer(f, delimiter=";")
+                    writer.writerows(
+                        self.sp_data['metadata'] + [['', '', '', '', '', '']] + self.sp_data[
+                            'combined_method_metadata_carboneutrality'] +
+                        self.sp_data['combined_values_carboneutrality'] + [['', '', '', '', '', '']])
+                    writer.writerows(self.sp_data['weighting_info_combined_carboneutrality'] + [['', '', '', '', '', '']])
+                    writer.writerows([['End', '', '', '', '', '']])
 
     # ----------------------------------------- Secondary methods -----------------------------------------------------
 
@@ -1395,7 +1436,7 @@ class Parse:
         data = clean_up_dataframe(pd.concat([data, monoxide]))
 
         mapping = pd.read_sql('SELECT * FROM "SI - Mapping with elementary flows"', con=self.conn)
-        data = data.merge(mapping.loc[:, ['Name IW+', 'Name-ipcc', 'CAS IW+']].dropna(subset='Name-ipcc'),
+        data = data.merge(mapping.loc[:, ['Name IW+', 'Name-ipcc', 'CAS IW+']].dropna(subset=['Name-ipcc']),
                           left_on='Name', right_on='Name-ipcc', how='inner').drop(['Name', 'Name-ipcc'], axis=1)
 
         # ---------------------------- Climate change midpoint indicators ---------------------------------------------
@@ -4969,6 +5010,7 @@ class Parse:
             return db
 
         self.iw_sp = linking(self.master_db, carboneutral=False)
+        self.logger.info("same for carbon neutrality version")
         self.iw_sp_carbon_neutrality = linking(self.master_db_carbon_neutrality, carboneutral=True)
 
     def link_to_olca(self):
@@ -5201,6 +5243,7 @@ class Parse:
             return olca_db
 
         self.olca_iw = linking(self.master_db)
+        self.logger.info("same for carbon neutrality version")
         self.olca_iw_carbon_neutrality = linking(self.master_db_carbon_neutrality)
 
     def link_to_exiobase(self):
@@ -5274,6 +5317,9 @@ class Parse:
             C.loc[['Marine acidification, long term (PDF.m2.yr)', 'Marine acidification, short term (PDF.m2.yr)',
                    'Adaptation to resources services loss (beta) (MJ)'],
                   ['HFC - air', 'PFC - air']] = 0
+
+            if self.AWARE_only:
+                C = C.loc[["Water scarcity (m3 world-eq)"]]
 
             if exio_version == '3.8':
                 self.exio_iw_38 = C.copy()
