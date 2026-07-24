@@ -1,4 +1,5 @@
-> [!IMPORTANT] This fork of the main IMPACT World+ code is used to create files that only include AWARE as impact category.
+> [!IMPORTANT]
+> This fork of the main IMPACT World+ code is used to create files that only include AWARE as impact category.
 > For the original IMPACT World+ repository, please see the [upstream branch](https://github.com/CIRAIG/IWP_Reborn).
 > For the branch with the AWARE-only exports, see https://github.com/GeAaSe/IWP_Reborn_AWARE/tree/AWARE20_export
 
