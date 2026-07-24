@@ -1,5 +1,9 @@
-![image](Report_changes/2.0/images/IW+-logo.png)
+> [!IMPORTANT] This fork of the main IMPACT World+ code is used to create files that only include AWARE as impact category.
+> For the original IMPACT World+ repository, please see the [upstream branch](https://github.com/CIRAIG/IWP_Reborn).
+> For the branch with the AWARE-only exports, see https://github.com/GeAaSe/IWP_Reborn_AWARE/tree/AWARE20_export
 
+*Below text is only left for traceability*
+---
 Python package creating the IMPACT World+ files directly downloadable into various software.
 
 ## What's the goal of this package?
